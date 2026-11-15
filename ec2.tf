@@ -1,5 +1,13 @@
 resource "aws_ecs_cluster" "main" {
   name = var.name
+
+  dynamic "setting" {
+    for_each = var.container_insights ? [1] : []
+    content {
+      name  = "containerInsights"
+      value = "enabled"
+    }
+  }
 }
 
 resource "aws_ecs_capacity_provider" "capacity_provider" {
@@ -14,6 +22,7 @@ resource "aws_ecs_capacity_provider" "capacity_provider" {
     # 4.) Terminate the old instances manually.
     auto_scaling_group_arn         = aws_autoscaling_group.ecs_hosts.arn
     managed_termination_protection = "DISABLED"
+    managed_draining               = "ENABLED" # moves tasks off a host before it's terminated
 
     managed_scaling {
       minimum_scaling_step_size = var.min_scaling_step
@@ -31,28 +40,48 @@ resource "aws_ecs_cluster_capacity_providers" "main" {
 }
 
 data "aws_ssm_parameter" "ecs_ami" {
-  name = "/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id"
+  count = var.image_id == null ? 1 : 0
+  name  = var.image_parameter
 }
 
-data "template_cloudinit_config" "host_user_data" {
+data "cloudinit_config" "host_user_data" {
   gzip          = false
   base64_encode = false
 
   part {
     content_type = "text/cloud-config"
-    content      = templatefile("${path.module}/files/host_user_data.yml.tftpl", { cluster_name = var.name, users = var.users })
+    content      = templatefile("${path.module}/files/host_user_data.yml.tftpl", { cluster_name = var.name, log_group_name = aws_cloudwatch_log_group.cluster.name, users = var.users })
   }
 }
 
 resource "aws_launch_template" "ecs_host" {
   name                   = "${var.name}_ecs_host"
-  image_id               = data.aws_ssm_parameter.ecs_ami.value
+  image_id               = coalesce(var.image_id, try(data.aws_ssm_parameter.ecs_ami[0].value, null))
   instance_type          = var.instance_type
-  user_data              = base64encode(data.template_cloudinit_config.host_user_data.rendered)
+  user_data              = base64encode(data.cloudinit_config.host_user_data.rendered)
   update_default_version = true
 
   iam_instance_profile {
     name = aws_iam_instance_profile.ecs.name
+  }
+
+  block_device_mappings {
+    # The root device of every ECS-optimized Amazon Linux image
+    device_name = "/dev/xvda"
+
+    ebs {
+      encrypted             = true
+      delete_on_termination = true
+    }
+  }
+
+  dynamic "metadata_options" {
+    for_each = var.require_imdsv2 ? [1] : []
+    content {
+      http_endpoint               = "enabled"
+      http_tokens                 = "required"
+      http_put_response_hop_limit = 1
+    }
   }
 
   network_interfaces {
@@ -63,12 +92,12 @@ resource "aws_launch_template" "ecs_host" {
 
   tag_specifications {
     resource_type = "instance"
-    tags = { Name = "${var.name}_ecs_host" }
+    tags          = merge(var.instance_tags, { Name = "${var.name}_ecs_host" })
   }
 
   tag_specifications {
     resource_type = "volume"
-    tags = { Name = "${var.name}_ecs_host" }
+    tags          = merge(var.instance_tags, { Name = "${var.name}_ecs_host" })
   }
 }
 
@@ -80,8 +109,27 @@ resource "aws_autoscaling_group" "ecs_hosts" {
   vpc_zone_identifier  = var.type == "public" ? var.vpc.public_subnet_ids : var.vpc.private_subnet_ids
   termination_policies = ["OldestLaunchConfiguration", "OldestInstance"]
 
+  # With instance_refresh, the group names the template's latest version, so a new version (a new
+  # image, for example) changes the group and starts a rolling refresh
   launch_template {
-    id = aws_launch_template.ecs_host.id
+    id      = aws_launch_template.ecs_host.id
+    version = var.instance_refresh == null ? null : aws_launch_template.ecs_host.latest_version
+  }
+
+  dynamic "instance_refresh" {
+    for_each = var.instance_refresh == null ? [] : [var.instance_refresh]
+    content {
+      strategy = "Rolling"
+      preferences {
+        min_healthy_percentage       = instance_refresh.value.min_healthy_percentage
+        max_healthy_percentage       = instance_refresh.value.max_healthy_percentage
+        instance_warmup              = instance_refresh.value.instance_warmup
+        scale_in_protected_instances = "Refresh"
+        standby_instances            = "Terminate"
+        skip_matching                = true
+        auto_rollback                = true
+      }
+    }
   }
 
   lifecycle {
