@@ -74,6 +74,29 @@ The hosts' security group always accepts all traffic from inside the VPC.
 | `max_scaling_step` | `number` | `3`     | Capacity provider's maximum scaling step (1-10000)                          |
 | `target_capacity`  | `number` | `null`  | Capacity provider's target utilization, in percent (99 in production, else 100) |
 
+### Host groups
+
+| Variable      | Type | Default | Description |
+|---------------|------|---------|-------------|
+| `host_groups` | `map(object({ instance_type = string, min_hosts = optional(number, 0), max_hosts = optional(number, 1) }))` | `{}` | More host groups beside the main one, by key |
+
+Each host group is its own Auto Scaling group (`<name>_<key>_ecs_hosts`) and
+capacity provider (`<name>-<key>-capacity-provider`), launched from the main
+launch template with the group's instance type, so it shares the image,
+start-up config, role and security group. Only tasks and services started with
+a group's capacity provider run on its hosts, so larger hosts can be kept for
+heavier work while everything else stays on the main group. With `min_hosts`
+0, the group has no hosts until such a task needs one, and scales back to none
+once its hosts are empty. The capacity provider protects hosts running tasks
+from scale-in, so only empty hosts are terminated. Host groups need
+`auto_scale`.
+
+```
+  host_groups = {
+    large = { instance_type = "t3.medium", max_hosts = 2 }
+  }
+```
+
 ### Unused
 
 `shared_data` and `logging` are accepted but currently have no effect.
@@ -107,6 +130,8 @@ Outputs
 | `autoscaling_group_name` | Hosts' Auto Scaling group name                            |
 | `log_group_name`         | Cluster's log group name                                  |
 | `autoscale_role_arn`     | Role for application auto scaling of the cluster's services |
+| `host_group_capacity_provider_names` | Each host group's capacity provider name, by key |
+| `host_group_autoscaling_group_names` | Each host group's Auto Scaling group name, by key |
 
 Upgrading
 ---------

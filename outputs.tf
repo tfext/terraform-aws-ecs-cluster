@@ -34,3 +34,13 @@ output "autoscaling_group_name" {
 output "log_group_name" {
   value = aws_cloudwatch_log_group.cluster.name
 }
+
+output "host_group_capacity_provider_names" {
+  value       = { for key, provider in aws_ecs_capacity_provider.host_group : key => provider.name }
+  description = "Each host group's capacity provider name, by key"
+}
+
+output "host_group_autoscaling_group_names" {
+  value       = { for key, group in aws_autoscaling_group.host_group : key => group.name }
+  description = "Each host group's Auto Scaling group name, by key"
+}

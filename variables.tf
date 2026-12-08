@@ -181,3 +181,18 @@ variable "instance_refresh" {
   default     = null
   description = "Replace the hosts with a rolling refresh whenever the launch template changes, such as for a new image. The defaults launch each new host before its old one is terminated. Null leaves running hosts alone"
 }
+
+variable "host_groups" {
+  type = map(object({
+    instance_type = string
+    min_hosts     = optional(number, 0)
+    max_hosts     = optional(number, 1)
+  }))
+  default     = {}
+  description = "More host groups beside the main one, each its own Auto Scaling group and capacity provider (<name>-<key>-capacity-provider), launched from the same template with another instance type. Only tasks started with a group's capacity provider run on its hosts. With min_hosts 0 a group has no hosts until such a task needs one"
+
+  validation {
+    condition     = length(var.host_groups) == 0 || var.auto_scale
+    error_message = "Host groups need auto_scale, since their tasks are placed through capacity providers."
+  }
+}

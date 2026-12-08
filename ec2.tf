@@ -36,7 +36,7 @@ resource "aws_ecs_capacity_provider" "capacity_provider" {
 resource "aws_ecs_cluster_capacity_providers" "main" {
   count              = var.auto_scale ? 1 : 0
   cluster_name       = aws_ecs_cluster.main.name
-  capacity_providers = aws_ecs_capacity_provider.capacity_provider.*.name
+  capacity_providers = concat(aws_ecs_capacity_provider.capacity_provider[*].name, [for provider in aws_ecs_capacity_provider.host_group : provider.name])
 }
 
 data "aws_ssm_parameter" "ecs_ami" {
